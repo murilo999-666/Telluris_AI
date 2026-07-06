@@ -2,29 +2,37 @@
 //  Telluris AI — ESP32 · v2
 //  Deep Sleep · OLED SSD1306 · Sensor CE · Mediana 5x · NVS
 //
-//  Pinos:
-//    Umidade solo (ADC1) : GPIO 34  input-only, funciona com WiFi
-//    CE sinal      (ADC1): GPIO 35  input-only, analógico 4095
-//    DS18B20 pwr MOSFET  : GPIO  4
-//    DS18B20 data        : GPIO  5
-//    DHT11               : GPIO 17 (TX2)
-//    CE pwr MOSFET       : GPIO 18
-//    OLED I2C            : SDA=21  SCL=22 (padrão ESP32)
+//  Pinos — tudo o que é digital fica no LADO DIREITO da placa (3V3, GND,
+//  D15, D2, D4, RX2/D16, TX2/D17, D5, D18, D19, D21, D22, D23):
+//    DS18B20 pwr MOSFET  : GPIO  4  (direito)
+//    DS18B20 data        : GPIO  5  (direito)
+//    DHT11               : GPIO 17 (TX2, direito)
+//    CE pwr MOSFET       : GPIO 18  (direito)
+//    OLED I2C            : SDA=21  SCL=22 (direito)
+//    Umidade solo (ADC1) : GPIO 34  input-only  ← LADO ESQUERDO (ver nota)
+//    CE sinal     (ADC1) : GPIO 33  analógico   ← LADO ESQUERDO (ver nota)
 //
-//  Botões (ligar entre o pino e o GND — pull-up interno, sem resistor):
-//    DISPLAY GPIO 25 : liga/desliga o display · acorda do deep sleep (wake ext0)
-//    LER     GPIO 19 : leitura imediata dos sensores (não conta na campanha)
-//    PÁGINA  GPIO 23 : alterna páginas do OLED (Leituras → Rede → Monitor)
-//    MONITOR GPIO 26 : toque = inicia monitoramento (última config)
-//                      segurar 3s = PARA o monitoramento
+//  Botões (ligar entre o pino e o GND — pull-up interno, sem resistor) —
+//  ambos no LADO DIREITO:
+//    PÁGINA  GPIO 15 : liga o display se apagado, senão alterna as páginas
+//                      (Leituras → Rede → Monitor). Também ACORDA do deep
+//                      sleep (wake ext0).
+//    MONITOR GPIO 23 : PARA o monitoramento em andamento.
+//
+//  As demais ações (ler agora, apagar histórico, INICIAR uma campanha)
+//  ficam no painel web.
 //
 //  ⚠ A pinagem acima reflete EXATAMENTE os #define abaixo e o pino de
-//    wake (esp_sleep_enable_ext0_wakeup em GPIO 25). Confira a montagem
-//    física: o botão que acorda o ESP32 fica no GPIO 25 (não no GPIO 0).
-//  ⚠ Durante o deep sleep só o botão do GPIO 25 acorda o ESP32 (wake ext0).
-//    Os demais botões funcionam com o aparelho acordado.
-//  ⚠ ADC2 (GPIOs 0,2,4,12-15,25-27) NÃO funciona com WiFi ligado.
-//    Por isso solo e CE ficam em ADC1 (32-39).
+//    wake (esp_sleep_enable_ext0_wakeup em GPIO 15). O botão que acorda o
+//    ESP32 fica no GPIO 15 (é o único pino RTC/ext0 livre do lado direito).
+//  ⚠ Durante o deep sleep só o botão do GPIO 15 (PÁGINA) acorda o ESP32
+//    (wake ext0). O botão MONITOR (GPIO 23) só funciona com o aparelho
+//    acordado — para parar uma campanha dormindo, aperte PÁGINA para
+//    acordar e então MONITOR para parar.
+//  ⚠ SOLO e CE NÃO podem ir para o lado direito: são leituras analógicas
+//    e precisam do ADC1 (GPIOs 32-39), que só existe no lado esquerdo.
+//    Os pinos analógicos do lado direito (D15/D2/D4) são ADC2, que NÃO
+//    funciona com o WiFi ligado — e o AP do painel fica sempre no ar.
 //
 //  ⚠ SEGURANÇA: as chaves de API NÃO ficam mais no código. São gravadas
 //    na NVS em runtime pela página de configuração (rota protegida por
@@ -60,11 +68,14 @@
 #define DHT_PIN         17   // TX2 — DHT11
 #define DHTTYPE         DHT11
 #define CE_PWR          18   // gate MOSFET — alimentação sensor CE
-#define CE_PIN          35   // ADC1_CH7 — sinal CE analógico (input-only)
-#define DISPLAY_TRIG    25   // botão — liga/desliga display + acorda do sleep (wake ext0)
-#define BTN_LER         19   // botão — leitura imediata
-#define BTN_PAGINA      23   // botão — alterna páginas do OLED
-#define BTN_MONITOR     26   // botão — inicia (toque) / para (3s) monitoramento
+#define CE_PIN          33   // ADC1_CH5 — sinal CE analógico (afastado do solo/34)
+// Apenas 2 botões — ambos no LADO DIREITO da placa:
+//  PAGINA  (GPIO 15) — avança a página do OLED (liga o display se estiver
+//                      apagado) e ACORDA do deep sleep. Precisa ser um pino
+//                      RTC (ext0); no lado direito o único livre é o 15.
+//  MONITOR (GPIO 23) — para o monitoramento em andamento.
+#define BTN_PAGINA      15   // botão — muda de página no OLED + acorda do sleep (wake ext0)
+#define BTN_MONITOR     23   // botão — para o monitoramento
 
 #define DISPLAY_TIMEOUT_MS 60000UL   // OLED desliga sozinho após 60s
 
@@ -74,12 +85,10 @@
 #define OLED_ADDR 0x3C
 Adafruit_SSD1306 oled(OLED_W, OLED_H, &Wire, -1);
 bool oledIniciado = false;
+bool oledHwOk     = false;   // hardware inicializado uma única vez no setup()
 
 // ── Calibração solo capacitivo (12 bits: 0–4095) ─────────────────
-// Carregada da NVS em runtime — configurável pelo painel.
-// Defaults = valores antigos de 10 bits (820/310) escalados ×4 p/ 12 bits.
-// IMPORTANTE: como o ADC agora roda em 12 bits, RECALIBRE pelo painel
-// (botões "capturar seco / úmido") para o seu sensor e solo.
+// Ajuste manual conforme o seu sensor e solo.
 int SOLO_SECO  = 3280;   // leitura ADC com o sensor no ar / solo seco
 int SOLO_UMIDO = 1240;   // leitura ADC com o sensor em solo saturado
 
@@ -130,7 +139,7 @@ struct Leitura {
 
 struct Analise {
   char horario[16];
-  char texto[512];   // grande o bastante p/ a resposta da IA (truncada em UTF-8 seguro)
+  char texto[800];   // grande o bastante p/ a resposta da IA (truncada em UTF-8 seguro)
 };
 
 // Todos em RTC RAM — sobrevivem deep sleep
@@ -170,8 +179,6 @@ struct Botao {
   unsigned long pressionadoDesde;  // p/ detectar pressão longa
   bool          longoDisparado;
 };
-Botao btnBoot    = {DISPLAY_TRIG, HIGH, 0, 0, false};
-Botao btnLer     = {BTN_LER,      HIGH, 0, 0, false};
 Botao btnPagina  = {BTN_PAGINA,   HIGH, 0, 0, false};
 Botao btnMonitor = {BTN_MONITOR,  HIGH, 0, 0, false};
 
@@ -185,7 +192,9 @@ void    safeDelay(uint32_t ms);
 bool    valido(float v);
 bool    autorizado();
 void    carregarSeguranca();      // AP pass + token + chaves de API
-void    carregarCalibracaoSolo();
+void    restaurarUltimasLeituras(); // repõe os "ultima*" a partir do histórico
+void    limparHistorico();
+void    limparMarkdown(String& s);
 
 // ── Clima ────────────────────────────────────────────────────────
 Preferences   prefsClima;
@@ -250,6 +259,14 @@ size_t utf8CorteSeguro(const char* s, size_t maxBytes) {
   return corte;
 }
 
+// Remove formatação Markdown (asteriscos, hashtags) que modelos tendem a produzir.
+void limparMarkdown(String& s) {
+  s.replace("**", ""); s.replace("__", "");
+  s.replace("### ", ""); s.replace("## ", ""); s.replace("# ", "");
+  while (s.indexOf("\n\n\n") >= 0) s.replace("\n\n\n", "\n\n");
+  s.trim();
+}
+
 // ── Segurança: senha do AP, token e chaves de API (tudo na NVS) ──
 void carregarSeguranca() {
   Preferences p; p.begin("seg", false);
@@ -271,13 +288,6 @@ void carregarSeguranca() {
     p.putString("tok", authToken);
     Serial.println("[SEG] Token de autenticacao gerado e salvo na NVS.");
   }
-  p.end();
-}
-
-void carregarCalibracaoSolo() {
-  Preferences p; p.begin("calib", true);
-  SOLO_SECO  = p.getInt("seco",  SOLO_SECO);
-  SOLO_UMIDO = p.getInt("umido", SOLO_UMIDO);
   p.end();
 }
 
@@ -376,96 +386,116 @@ void carregarHistoricoNVS() {
   p.end();
 }
 
+void limparHistorico() {
+  numLeituras = 0; idxLeituras = 0;
+  numAnalises = 0; idxAnalises = 0;
+  memset(histLeituras, 0, sizeof(histLeituras));
+  memset(histAnalises, 0, sizeof(histAnalises));
+  salvarHistoricoNVS();
+  Serial.println("[HIST] Historico apagado.");
+}
+
 
 // ════════════════════════════════════════════════════════════════
 //  DISPLAY OLED
 // ════════════════════════════════════════════════════════════════
 bool iniciarDisplay() {
   if (oledIniciado) return true;
-  Wire.begin(21, 22);
-  if (!oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
-    Serial.println("[OLED] Não encontrado em 0x3C");
-    return false;
-  }
+  if (!oledHwOk) return false;   // hardware não respondeu no setup()
   oledIniciado = true;
   oled.clearDisplay(); oled.display();
   Serial.println("[OLED] OK");
   return true;
 }
 
+// Repõe os valores "ultima*" a partir da leitura mais recente do histórico.
+// Necessário porque essas variáveis NÃO ficam na RTC RAM: zeram a cada wake
+// do deep sleep. Sem isto, o OLED mostrava "--" logo após acordar, mesmo
+// existindo leituras salvas — dando a impressão de "não atualiza".
+void restaurarUltimasLeituras() {
+  if (numLeituras <= 0) return;
+  Leitura& l = histLeituras[(idxLeituras - 1 + MAX_LEITURAS) % MAX_LEITURAS];
+  ultimaUmidSolo = l.umidSolo; ultimaTempSolo = l.tempSolo;
+  ultimaTempAr   = l.tempAr;   ultimaUmidAr   = l.umidAr;
+  ultimaCE       = l.ce;
+}
+
 void atualizarDisplay() {
   if (!oledIniciado) return;
   if (millis() < msgAteMs) return;   // mensagem temporária segura a tela
+
+  // Colunas fixas para alinhar rótulo / valores
+  const int COL_L = 0;    // rótulo
+  const int COL_A = 40;   // 1º valor
+  const int COL_B = 82;   // 2º valor
+  // Linhas de conteúdo (4 linhas, espaçadas 12 px)
+  const int Y1 = 16, Y2 = 28, Y3 = 40, Y4 = 52;
+
+  // Imprime um float formatado, ou "--" se inválido
+  auto valOu = [&](int x, int y, bool ok, const char* fmt, float v) {
+    oled.setCursor(x, y);
+    if (ok) { char b[16]; snprintf(b, sizeof(b), fmt, v); oled.print(b); }
+    else    { oled.print("--"); }
+  };
 
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
   oled.setTextSize(1);
 
-  // Cabeçalho com indicador de página
-  oled.setCursor(0, 0);  oled.print("Telluris AI");
+  // ── Cabeçalho: título da página + indicador "n/3" ──────────────
+  const char* titulo = (paginaOLED == 0) ? "Leituras"
+                     : (paginaOLED == 1) ? "Rede" : "Monitor";
+  oled.setCursor(0, 0);   oled.print(titulo);
   oled.setCursor(104, 0); oled.printf("%d/3", paginaOLED + 1);
   oled.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 
   if (paginaOLED == 0) {
-    // ── PÁGINA 1: LEITURAS ─────────────────────────────────────
-    String ip = (WiFi.status()==WL_CONNECTED)
-      ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-    oled.setCursor(0, 14); oled.print("IP " + ip);
+    // ── PÁGINA 1: LEITURAS DOS SENSORES ────────────────────────
+    oled.setCursor(COL_L, Y1); oled.print("Solo:");
+    valOu(COL_A, Y1, valido(ultimaUmidSolo),  "%.0f%%", ultimaUmidSolo);
+    valOu(COL_B, Y1, valido(ultimaTempSolo),  "%.1fC", ultimaTempSolo);
 
-    oled.setCursor(0, 25);
-    if (valido(ultimaUmidSolo) && valido(ultimaTempSolo))
-      oled.printf("Solo %.0f%%  %.1fC", ultimaUmidSolo, ultimaTempSolo);
-    else if (valido(ultimaUmidSolo))
-      oled.printf("Solo %.0f%%  T:--", ultimaUmidSolo);
-    else oled.print("Solo: --  (sem leitura)");
+    oled.setCursor(COL_L, Y2); oled.print("Ar:");
+    valOu(COL_A, Y2, valido(ultimaUmidAr),    "%.0f%%", ultimaUmidAr);
+    valOu(COL_B, Y2, valido(ultimaTempAr),    "%.0fC", ultimaTempAr);
 
-    oled.setCursor(0, 36);
-    if (valido(ultimaTempAr) && valido(ultimaUmidAr))
-      oled.printf("Ar   %.0f%%  %.0fC", ultimaUmidAr, ultimaTempAr);
-    else oled.print("Ar:   --");
+    oled.setCursor(COL_L, Y3); oled.print("CE:");
+    valOu(COL_A, Y3, valido(ultimaCE),        "%.2f mS/cm", ultimaCE);
 
-    oled.setCursor(0, 47);
-    if (valido(ultimaCE)) oled.printf("CE(rel) %.0f", ultimaCE);
-    else                  oled.print("CE:   --");
-
-    oled.setCursor(0, 56);
+    oled.setCursor(COL_L, Y4);
     if (numLeituras > 0)
-      oled.printf("Ultima: %s",
-        histLeituras[(idxLeituras-1+MAX_LEITURAS)%MAX_LEITURAS].horario);
-    else oled.print("Aperte LER p/ medir");
+      oled.printf("as %s", histLeituras[(idxLeituras-1+MAX_LEITURAS)%MAX_LEITURAS].horario);
+    else
+      oled.print("sem leitura ainda");
 
   } else if (paginaOLED == 1) {
-    // ── PÁGINA 2: REDE ─────────────────────────────────────────
-    oled.setCursor(0, 14); oled.printf("Rede:  %s", AP_SSID);
-    oled.setCursor(0, 25); oled.printf("Senha: %s", apPass.c_str());
-    oled.setCursor(0, 36); oled.print("IP AP: " + WiFi.softAPIP().toString());
-    oled.setCursor(0, 47);
+    // ── PÁGINA 2: REDE (acesso ao painel) ──────────────────────
+    oled.setCursor(COL_L, Y1); oled.printf("SSID:  %s", AP_SSID);
+    oled.setCursor(COL_L, Y2); oled.printf("Senha: %s", apPass.c_str());
+    oled.setCursor(COL_L, Y3); oled.print("IP AP: " + WiFi.softAPIP().toString());
+    oled.setCursor(COL_L, Y4);
     if (WiFi.status()==WL_CONNECTED)
       oled.print("WiFi:  " + WiFi.localIP().toString());
     else
-      oled.print("WiFi:  -- (sem internet)");
-    oled.setCursor(0, 56);
-    oled.printf("Conectados: %d", WiFi.softAPgetStationNum());
+      oled.print("WiFi:  offline");
 
   } else {
     // ── PÁGINA 3: MONITORAMENTO ────────────────────────────────
-    oled.setCursor(0, 14);
+    oled.setCursor(COL_L, Y1);
     oled.print(monitorandoAtivo ? "Estado: ATIVO" : "Estado: parado");
-    oled.setCursor(0, 25);
+    oled.setCursor(COL_L, Y2);
     oled.printf("Leituras: %u/%u", leiturasFeitasRTC, leiturasTotaisRTC);
-    oled.setCursor(0, 36);
-    oled.printf("Intervalo: %u min", intervaloMinutos);
-    oled.setCursor(0, 47);
+    oled.setCursor(COL_L, Y3);
+    oled.printf("Intervalo: %umin", intervaloMinutos);
+    oled.setCursor(COL_L, Y4);
     if (monitorandoAtivo && millis() < proxLeituraMs) {
       uint32_t s = (proxLeituraMs - millis()) / 1000UL;
-      oled.printf("Proxima em %02u:%02u", s/60, s%60);
+      oled.printf("Proxima: %02u:%02u", s/60, s%60);
     } else if (monitorandoAtivo) {
-      oled.print("Lendo em instantes");
+      oled.print("Lendo agora...");
     } else {
-      oled.print("MON inicia campanha");
+      oled.print("Inicie pelo painel");
     }
-    oled.setCursor(0, 56);
-    oled.print(monitorandoAtivo ? "Segure MON 3s = parar" : "Config: painel web");
   }
 
   oled.display();
@@ -486,8 +516,11 @@ void mostrarMensagemOLED(const char* l1, const char* l2) {
 
 void desligarDisplay() {
   if (!oledIniciado) return;
-  oled.clearDisplay(); oled.display();
-  oled.ssd1306_command(SSD1306_DISPLAYOFF);
+
+  oled.clearDisplay();
+  oled.display();
+
+  // NÃO DESLIGA O CONTROLADOR
   oledIniciado = false;
 }
 
@@ -543,26 +576,50 @@ void realizarLeitura(bool contaCampanha) {
     aTA[i] = isnan(ta) ? NAN : roundf(ta);
     aUA[i] = isnan(ua) ? NAN : roundf(ua);
 
-    // ── CE — analógico no GPIO 35 (ADC1), índice relativo bruto (0–4095)
-    // Energiza só durante a amostra (~30ms) para minimizar a eletrólise.
-    // NÃO é condutividade calibrada (µS/cm): é leitura DC relativa, só
-    // serve para comparar tendências da mesma sonda no mesmo solo.
-    digitalWrite(CE_PWR, HIGH);
-    safeDelay(30);                        // estabiliza
-    aCE[i] = (float)analogRead(CE_PIN);   // 0 = sem condução, 4095 = máx
-    digitalWrite(CE_PWR, LOW);            // corta imediatamente
+    // ── CE — ADC1 GPIO 33 → tensão → CE calibrada a 25°C (mS/cm)
+    // Energiza só durante a amostra (~30 ms) para minimizar a eletrólise.
+    // Constante de célula K = 3,5607 (calibrada na bancada).
+    // Compensação de temperatura: fator = 1 + 0,02 × (T – 25°C).
+    // Fallback: curva linear inversa ce25_lin = -4,7988 × V + 7,9084.
+    //           (usar quando tempSolo for NAN ou fora da faixa plausível)
+    // Resolução ADC: 12 bits → 0–4095 (analogReadResolution(12) no setup).
+    {
+      const float CE_K = 3.5607f;           // constante de célula calibrada
+      digitalWrite(CE_PWR, HIGH);
+      safeDelay(30);                         // estabiliza o eletrodo
+      float V_ce = analogRead(CE_PIN) / 4095.0f * 3.3f;   // 0–3,3 V
+      digitalWrite(CE_PWR, LOW);             // corta imediatamente
+
+      float ts_amostral = aTS[i];            // temperatura já coletada nesta iteração
+      bool tempValida = valido(ts_amostral) &&
+                        ts_amostral > 0.0f && ts_amostral < 60.0f;
+
+      float ce_val;
+      if (tempValida) {
+        // Método principal: K × V, corrigido para 25°C
+        float fatorT    = 1.0f + 0.02f * (ts_amostral - 25.0f);
+        float ce_bruta  = V_ce * CE_K;
+        ce_val          = ce_bruta / fatorT;   // mS/cm a 25°C
+      } else {
+        // Fallback: curva linear calibrada (independe da temperatura)
+        ce_val = -4.7988f * V_ce + 7.9084f;
+      }
+
+      // Rejeita valores físicamente impossíveis (< 0 ou > 20 mS/cm)
+      aCE[i] = (ce_val >= 0.0f && ce_val <= 20.0f) ? ce_val : NAN;
+    }
 
     // Aguarda completar ~2.2s de intervalo para o DHT11
     if (i < 4) safeDelay(1200);
   }
 
   // Mediana das 5 amostras — ignorando inválidos (NAN) nas variáveis
-  // que podem falhar (DS18B20 e DHT11). Solo e CE são sempre numéricos.
+  // que podem falhar (DS18B20, DHT11 e CE quando fora de faixa).
   ultimaUmidSolo = mediana5f(aUS);
   ultimaTempSolo = medianaValida(aTS);   // pode ser NAN se todas falharem
   ultimaTempAr   = medianaValida(aTA);
   ultimaUmidAr   = medianaValida(aUA);
-  ultimaCE       = mediana5f(aCE);
+  ultimaCE       = medianaValida(aCE);   // mS/cm a 25°C; NAN se todas inválidas
 
   desligarSensores();
 
@@ -590,7 +647,7 @@ void realizarLeitura(bool contaCampanha) {
   if (!contaCampanha || fimCampanha || (leiturasFeitasRTC % CHECKPOINT_NVS) == 0)
     salvarHistoricoNVS();
 
-  Serial.printf("[SENSOR] Solo=%.1f%% TSolo=%.1f TAr=%.1f UAr=%.1f CE=%.0f\n",
+  Serial.printf("[SENSOR] Solo=%.1f%% TSolo=%.1f TAr=%.1f UAr=%.1f CE=%.2f mS/cm\n",
     ultimaUmidSolo, ultimaTempSolo, ultimaTempAr, ultimaUmidAr, ultimaCE);
 }
 
@@ -603,7 +660,7 @@ void entrarDeepSleep(uint32_t segundos) {
   desligarDisplay();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
-  Serial.printf("[SLEEP] Dormindo por %us (botao GPIO25 acorda)...\n", segundos);
+  Serial.printf("[SLEEP] Dormindo por %us (botao GPIO15 acorda)...\n", segundos);
   Serial.flush();
 
   // Fixa os gates dos MOSFETs em LOW durante o sono. Sem isto os GPIOs
@@ -613,11 +670,11 @@ void entrarDeepSleep(uint32_t segundos) {
   gpio_hold_en((gpio_num_t)CE_PWR);
   gpio_deep_sleep_hold_en();
 
-  // Acorda pelo timer OU pelo botão no GPIO 25 (nível LOW)
+  // Acorda pelo timer OU pelo botão no GPIO 15 (nível LOW)
   esp_sleep_enable_timer_wakeup((uint64_t)segundos * 1000000ULL);
-  rtc_gpio_pullup_en(GPIO_NUM_25);      // garante HIGH em repouso durante o sleep
-  rtc_gpio_pulldown_dis(GPIO_NUM_25);
-  esp_sleep_enable_ext0_wakeup(GPIO_NUM_25, 0);  // 0 = acorda no LOW (botão)
+  rtc_gpio_pullup_en(GPIO_NUM_15);      // garante HIGH em repouso durante o sleep
+  rtc_gpio_pulldown_dis(GPIO_NUM_15);
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_15, 0);  // 0 = acorda no LOW (botão)
 
   esp_deep_sleep_start();
   // Não retorna — ESP32 reinicia do setup() após timer ou botão
@@ -826,7 +883,7 @@ String montarHistoricoPrompt() {
     if (valido(l.tempSolo)) h += ", TSolo " + String(l.tempSolo, 1) + "C";
     if (valido(l.tempAr))   h += ", TAr "   + String(l.tempAr, 0)   + "C";
     if (valido(l.umidAr))   h += ", UAr "   + String(l.umidAr, 0)   + "%";
-    if (valido(l.ce))       h += ", CE(rel) " + String(l.ce, 0);
+    if (valido(l.ce))       h += ", CE " + String(l.ce, 2) + " mS/cm";
     h += "\n";
   }
   return h;
@@ -879,17 +936,27 @@ void handleIA() {
   atual += "Temp. Solo: "   + (valido(ultimaTempSolo)?String(ultimaTempSolo,1)+"C":String("indisponivel")) + "\n";
   atual += "Temp. Ar: "     + (valido(ultimaTempAr)?String(ultimaTempAr,0)+"C":String("indisponivel")) + "\n";
   atual += "Umidade Ar: "   + (valido(ultimaUmidAr)?String(ultimaUmidAr,0)+"%":String("indisponivel")) + "\n";
-  atual += "CE (indice relativo, nao calibrado): " + (valido(ultimaCE)?String(ultimaCE,0):String("indisponivel")) + "\n\n";
-  atual += "Analise tendencias, previsao e leitura atual. Formato:\n"
-           "SITUACAO DO SOLO / CLIMA E IRRIGACAO / O QUE PLANTAR / O QUE FAZER AGORA / ALERTAS";
+  atual += "CE (condutividade a 25C): " + (valido(ultimaCE)?String(ultimaCE,2)+" mS/cm":String("indisponivel")) + "\n";
+  atual += "Gere a analise com base em todos os dados acima.";
 
   String prompt; prompt.reserve(historico.length()+blocoClima.length()+atual.length()+16);
   prompt = historico + blocoClima + atual;
 
-  const char* SYS = "Assistente agricola do Telluris AI para pequenos produtores. "
-    "Analise os dados e identifique tendencias. Seja honesto sobre incertezas: "
-    "os sensores sao de baixo custo e o CE nao e calibrado. "
-    "Portugues simples. Maximo 12 linhas curtas.";
+  const char* SYS =
+    "Assistente agricola Telluris AI para pequenos produtores. "
+    "PROIBIDO usar asteriscos, hashtags ou qualquer formatacao markdown. "
+    "Regiao: Foz do Iguacu PR — solo argiloso (terra roxa basaltica, Nitossolo Vermelho). "
+    "Contexto dos sensores: umidade solo = sensor capacitivo barato, indica tendencia (nao precisao absoluta); "
+    "CE = condutividade eletrica calibrada em mS/cm a 25C (K=3,5607, compensacao termica 2%/C). "
+    "Faixas tipicas de CE para culturas horticolas: 0,5–1,5 mS/cm ideal; acima de 2,5 mS/cm pode estressar raizes. "
+    "Solo argiloso retém muita agua: 30% ja pode estar proximo da saturacao. "
+    "Temp. ideal do solo: 20-30C. Abaixo de 15C prejudica germinacao e raizes. Acima de 35C causa estresse termico. "
+    "Riscos locais: excesso de umidade no solo argiloso causa anoxia e fungos (Pythium, Phytophthora, Botrytis). "
+    "CE alta indica acumulo de sais — prejudica absorcao de agua pelas raizes (estresse osmotico). "
+    "Culturas tipicas da regiao: alface, rucula, couve, tomate, pimentao, morango, mandioca. "
+    "Estruture a resposta em exatamente 4 paragrafos com estes titulos (sem asteriscos nem markdown): "
+    "SOLO: | IRRIGACAO: | RISCO: | ACAO: "
+    "Maximo 10 linhas no total. Portugues direto e simples. Sem pontuacao excessiva.";
 
   // Escapa string para JSON (uma vez só, reutilizado)
   auto esc = [](const String& in)->String {
@@ -919,7 +986,7 @@ void handleIA() {
       body = "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":["
         "{\"role\":\"system\",\"content\":\""+es+"\"},"
         "{\"role\":\"user\",\"content\":\""+ep+"\"}],"
-        "\"max_tokens\":350,\"temperature\":0.7,\"stream\":false}";
+        "\"max_tokens\":700,\"temperature\":0.6,\"stream\":false}";
       if (http.POST(body)==200) {
         String payload = http.getString();
         if (payload.length() <= MAX_RESP) {
@@ -939,7 +1006,7 @@ void handleIA() {
     if (http.begin(client,String("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=")+GEMINI_KEY)) {
       http.addHeader("Content-Type","application/json"); http.setTimeout(15000);
       String body; body.reserve(ep.length()+es.length()+120);
-      body = "{\"contents\":[{\"parts\":[{\"text\":\""+es+"\\n\\n"+ep+"\"}]}],\"generationConfig\":{\"maxOutputTokens\":350,\"temperature\":0.7}}";
+      body = "{\"contents\":[{\"parts\":[{\"text\":\""+es+"\\n\\n"+ep+"\"}]}],\"generationConfig\":{\"maxOutputTokens\":700,\"temperature\":0.6}}";
       if (http.POST(body)==200) {
         String payload = http.getString();
         if (payload.length() <= MAX_RESP) {
@@ -963,6 +1030,7 @@ void handleIA() {
     ts=resposta.indexOf("<think>"); te=resposta.indexOf("</think>");
   }
   resposta.trim();
+  limparMarkdown(resposta);   // remove **, ##, etc. que modelos produzem
 
   // Trunca em fronteira UTF-8 ANTES de salvar E de responder, p/ que o
   // texto exibido na hora seja EXATAMENTE o que fica salvo no histórico.
@@ -1002,8 +1070,6 @@ void handleSensores() {
   if (valido(ultimaTempAr))   doc["tempAr"]=ultimaTempAr;     else doc["tempAr"]=nullptr;
   if (valido(ultimaUmidAr))   doc["umidAr"]=ultimaUmidAr;     else doc["umidAr"]=nullptr;
   if (valido(ultimaCE))       doc["ce"]=ultimaCE;             else doc["ce"]=nullptr;
-  // leitura bruta do ADC do solo (ajuda na calibração pelo painel)
-  doc["soloRaw"] = analogRead(SOIL_MOIST_PIN);
   String json; serializeJson(doc,json);
   server.send(200,"application/json",json);
 }
@@ -1024,7 +1090,7 @@ void handleHistorico() {
     char us[12], ts[12], ta[12], ua[12], ce[12];
     fnum(us,sizeof(us),l.umidSolo,1); fnum(ts,sizeof(ts),l.tempSolo,1);
     fnum(ta,sizeof(ta),l.tempAr,0);   fnum(ua,sizeof(ua),l.umidAr,0);
-    fnum(ce,sizeof(ce),l.ce,0);
+    fnum(ce,sizeof(ce),l.ce,2);       // CE em mS/cm — 2 casas decimais
     char buf[200];
     snprintf(buf,sizeof(buf),
       "{\"h\":\"%s\",\"us\":%s,\"ts\":%s,\"ta\":%s,\"ua\":%s,\"ce\":%s}",
@@ -1207,35 +1273,11 @@ void handleStatusApi() {
   server.send(200,"application/json",out);
 }
 
-// Calibração de solo por dispositivo (gravada na NVS). Protegido por token.
-// Aceita {"seco":N,"umido":N} OU {"capturar":"seco"|"umido"} para usar a
-// leitura ADC atual do sensor como ponto de calibração.
-void handleCalibrarSolo() {
+void handleLimparHistorico() {
   if (!autorizado()) { server.send(401,"application/json","{\"ok\":false,\"erro\":\"nao_autorizado\"}"); return; }
-  if (!server.hasArg("plain")) { server.send(400,"application/json","{\"ok\":false}"); return; }
-  JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain"))) {
-    server.send(400,"application/json","{\"ok\":false,\"erro\":\"json_invalido\"}"); return;
-  }
-  if (doc["capturar"].is<const char*>()) {
-    int raw = analogRead(SOIL_MOIST_PIN);   // 12 bits: 0–4095
-    String alvo = doc["capturar"].as<String>();
-    if (alvo == "seco")  SOLO_SECO  = raw;
-    else if (alvo == "umido") SOLO_UMIDO = raw;
-    else { server.send(400,"application/json","{\"ok\":false,\"erro\":\"alvo_invalido\"}"); return; }
-  } else {
-    if (doc["seco"].is<int>())  SOLO_SECO  = doc["seco"].as<int>();
-    if (doc["umido"].is<int>()) SOLO_UMIDO = doc["umido"].as<int>();
-  }
-  // Sanidade: seco deve ser > úmido (sensor capacitivo lê MAIS no seco)
-  SOLO_SECO  = constrain(SOLO_SECO,  0, 4095);
-  SOLO_UMIDO = constrain(SOLO_UMIDO, 0, 4095);
-  Preferences p; p.begin("calib", false);
-  p.putInt("seco", SOLO_SECO); p.putInt("umido", SOLO_UMIDO);
-  p.end();
-  JsonDocument r; r["ok"]=true; r["seco"]=SOLO_SECO; r["umido"]=SOLO_UMIDO;
-  String out; serializeJson(r,out);
-  server.send(200,"application/json",out);
+  limparHistorico();
+  server.send(200,"application/json","{\"ok\":true}");
+  Serial.println("[HIST] Historico apagado pela web.");
 }
 
 
@@ -1245,7 +1287,7 @@ void handleCalibrarSolo() {
 void iniciarSistemaCompleto(bool ligarOled) {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, apPass.c_str());   // senha aleatória por dispositivo
-  Serial.println("📡 AP: "+String(AP_SSID)+" | IP: "+WiFi.softAPIP().toString());
+  Serial.println("📡 AP: "+String(AP_SSID)+" | Senha: "+apPass+" | IP: "+WiFi.softAPIP().toString());
   // NOTA: o AP é mantido no ar mesmo após conectar ao WiFi da casa porque o
   // PAINEL é servido NO AP — derrubá-lo desconectaria o navegador do usuário.
   // Para economia máxima de bateria em campo, o ideal seria um botão no painel
@@ -1269,9 +1311,13 @@ void iniciarSistemaCompleto(bool ligarOled) {
   server.on("/config-clima",  HTTP_POST, handleConfigClima);
   server.on("/config-api",    HTTP_POST, handleConfigApi);
   server.on("/status-api",                handleStatusApi);
-  server.on("/calibrar-solo", HTTP_POST, handleCalibrarSolo);
+  server.on("/limpar-historico", HTTP_POST, handleLimparHistorico);
   server.begin();
   Serial.println("✅ Servidor OK");
+
+  // Repõe os últimos valores lidos (perdidos no deep sleep) para o OLED já
+  // abrir mostrando as leituras salvas em vez de "--".
+  restaurarUltimasLeituras();
 
   // Liga display se solicitado (ex: usuário apertou o botão)
   if (ligarOled) {
@@ -1312,8 +1358,6 @@ void setup() {
   pinMode(CE_PWR,      OUTPUT); digitalWrite(CE_PWR,      LOW);
 
   // Botões: ativos em LOW, pull-up interno (fio direto pino → GND)
-  pinMode(DISPLAY_TRIG, INPUT_PULLUP);
-  pinMode(BTN_LER,      INPUT_PULLUP);
   pinMode(BTN_PAGINA,   INPUT_PULLUP);
   pinMode(BTN_MONITOR,  INPUT_PULLUP);
 
@@ -1324,9 +1368,32 @@ void setup() {
   Serial.begin(115200);
   Serial.println("\n🌱 Telluris AI v3 iniciando...");
 
-  // Segurança (senha de AP, token, chaves de API) e calibração do solo — NVS
+  // ── OLED: inicializa o hardware UMA ÚNICA VEZ aqui ───────────────
+  // A Adafruit_SSD1306 não foi feita para receber begin() múltiplas vezes —
+  // o display responde ao I2C mas fica preto. A partir daqui, apenas
+  // oledIniciado controla a visibilidade; nunca mais chamamos begin().
+  Wire.begin(21, 22);
+
+  // Scanner I2C — imprime todos os dispositivos encontrados no barramento.
+  // Ajuda a confirmar se o OLED está conectado e qual endereço usa (0x3C ou 0x3D).
+  Serial.print("[I2C] Escaneando barramento... ");
+  uint8_t encontrados = 0;
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("dispositivo em 0x%02X  ", addr);
+      encontrados++;
+    }
+  }
+  if (encontrados == 0) Serial.print("NENHUM dispositivo encontrado!");
+  Serial.println();
+
+  oledHwOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  if (oledHwOk) { oled.clearDisplay(); oled.display(); Serial.println("[OLED] Hardware OK"); }
+  else           { Serial.printf("[OLED] Nao respondeu em 0x%02X — verifique fiacao e endereco\n", OLED_ADDR); }
+
+  // Segurança (senha de AP, token, chaves de API) — NVS
   carregarSeguranca();
-  carregarCalibracaoSolo();
 
   // Última config de monitoramento salva (usada pelo botão MONITOR)
   Preferences pc; pc.begin("cfg", true);
@@ -1349,7 +1416,7 @@ void setup() {
     if (concluido) {
       // Monitoramento terminou → liga o sistema para o usuário acessar
       monitorandoRTC = false;
-      iniciarSistemaCompleto(false);
+      iniciarSistemaCompleto(true);
       // Continua no loop()
     } else {
       // Agenda a PRÓXIMA leitura a partir do alvo anterior (não de "agora"),
@@ -1375,7 +1442,7 @@ void setup() {
     // ── Boot normal (power-on / reset manual) ─────────────────────
     carregarHistoricoNVS();   // restaura histórico salvo na flash
     carregarPrefsClima();
-    iniciarSistemaCompleto(false);
+    iniciarSistemaCompleto(true);
   }
 }
 
@@ -1388,72 +1455,49 @@ void loop() {
 
   // ════ BOTÕES ═══════════════════════════════════════════════════
 
-  // ── BOOT: liga/desliga o display
-  if (lerBotao(btnBoot, 0) == 1) {
-    if (oledIniciado) {
-      desligarDisplay();
-    } else {
+  // ── PAGINA (GPIO 15): liga o display se estiver apagado; senão avança a
+  //   página. É também o pino que acorda o ESP32 do deep sleep (ext0).
+  if (lerBotao(btnPagina, 0) == 1) {
+    if (!oledIniciado) {
       paginaOLED = 0;
       iniciarDisplay();
-      atualizarDisplay();
-      displayDesdeMs = millis();
+    } else {
+      paginaOLED = (paginaOLED + 1) % 3;
     }
-  }
-
-  // ── LER: leitura imediata (não conta na campanha)
-  if (lerBotao(btnLer, 0) == 1) {
-    Serial.println("[BTN] Leitura manual");
-    paginaOLED = 0;
-    mostrarMensagemOLED("Lendo sensores...", "aguarde ~12s");
-    realizarLeitura(false);
-    msgAteMs = 0;            // libera a tela
-    atualizarDisplay();
-  }
-
-  // ── PAGINA: alterna paginas do OLED (liga se estiver apagado)
-  if (lerBotao(btnPagina, 0) == 1) {
-    if (!oledIniciado) { paginaOLED = 0; iniciarDisplay(); }
-    else paginaOLED = (paginaOLED + 1) % 3;
+    Serial.printf("[BTN] PAGINA -> %u/3\n", paginaOLED + 1);
     displayDesdeMs = millis();
     atualizarDisplay();
   }
 
-  // ── MONITOR: toque inicia · segurar 3s para
-  uint8_t evMon = lerBotao(btnMonitor, 3000);
-  if (evMon == 1) {
-    if (!monitorandoAtivo) {
-      Serial.println("[BTN] Iniciando monitoramento");
-      char cfg[24];
-      snprintf(cfg, sizeof(cfg), "%umin / %uh", intervaloMinutos, duracaoHoras);
-      mostrarMensagemOLED("Iniciando campanha", cfg);
-      iniciarMonitoramentoComum();
-      paginaOLED = 2;
-      msgAteMs = 0;
-      atualizarDisplay();
+  // ── MONITOR (GPIO 23): para o monitoramento em andamento.
+  //   (o INÍCIO de uma campanha é feito pelo painel web)
+  if (lerBotao(btnMonitor, 0) == 1) {
+    if (!oledIniciado) iniciarDisplay();
+    displayDesdeMs = millis();
+    paginaOLED = 2;
+    if (monitorandoAtivo) {
+      Serial.println("[BTN] Monitoramento PARADO pelo botao");
+      monitorandoAtivo = false;
+      monitorandoRTC   = false;
+      mostrarMensagemOLED("Monitoramento", "PARADO");
     } else {
-      // Já monitorando: mostra a página de status
-      paginaOLED = 2;
-      if (!oledIniciado) iniciarDisplay();
-      displayDesdeMs = millis();
+      // Nada rodando: apenas mostra a página de monitoramento
       atualizarDisplay();
     }
-  } else if (evMon == 2 && monitorandoAtivo) {
-    Serial.println("[BTN] Monitoramento PARADO (pressão longa)");
-    monitorandoAtivo = false;
-    monitorandoRTC   = false;
-    mostrarMensagemOLED("Monitoramento", "PARADO");
+  }
+
+  // ── Desliga o OLED sozinho após inatividade. Substitui o antigo botão
+  //   liga/desliga e é o que permite ao ESP32 voltar ao deep sleep durante
+  //   campanhas (a condição de sleep exige o display apagado).
+  if (oledIniciado && millis() - displayDesdeMs > DISPLAY_TIMEOUT_MS) {
+    Serial.println("[OLED] Timeout de inatividade — desligando display");
+    desligarDisplay();
   }
 
   // ── Refresh periódico do OLED (contagem regressiva, leituras novas)
   if (oledIniciado && millis() - oledRefreshMs > 1000) {
     oledRefreshMs = millis();
     atualizarDisplay();
-  }
-
-  // ── Timeout: OLED desliga sozinho para economizar bateria ─────
-  if (oledIniciado && millis() - displayDesdeMs > DISPLAY_TIMEOUT_MS) {
-    Serial.println("[OLED] Timeout — desligando display");
-    desligarDisplay();
   }
 
   // ════ MONITORAMENTO ════════════════════════════════════════════

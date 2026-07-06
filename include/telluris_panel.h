@@ -1,5 +1,5 @@
 // Painel web Telluris AI — temas claro/escuro, gauges, clima
-// v3 — redesign: SVG icons, animações refinadas, sem emojis nos títulos
+// v3.1 — CE calibrada em mS/cm (K=3,5607, compensação 2%/°C)
 #ifndef TELLURIS_PANEL_H
 #define TELLURIS_PANEL_H
 
@@ -277,7 +277,7 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
 .hist-box::-webkit-scrollbar-thumb{background:var(--b2);border-radius:99px}
 .hist-box h2{
   font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;
-  color:var(--m2);margin-bottom:12px;display:flex;align-items:center;gap:7px
+  color:var(--m2);margin-bottom:12px;display:flex;align-items:center;gap:7px;width:100%
 }
 .hist-box h2 .ic{width:13px;height:13px;opacity:.6}
 .item-l{
@@ -314,6 +314,30 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
 /* ── Footer ──────────────────────────────────────────── */
 .footer{text-align:center;font-size:10px;color:var(--m);margin-top:10px;letter-spacing:.04em}
 .footer span{color:var(--g);font-weight:600}
+
+/* ── Overlay de configurações ────────────────────────── */
+.cfg-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100;
+  opacity:0;pointer-events:none;transition:opacity .25s}
+.cfg-backdrop.open{opacity:1;pointer-events:all}
+.cfg-panel{
+  position:fixed;bottom:0;left:0;right:0;max-height:85vh;overflow-y:auto;
+  background:var(--bg2);border-radius:20px 20px 0 0;z-index:101;
+  padding:0 16px 32px;
+  box-shadow:0 -4px 32px rgba(0,0,0,.4);
+  transform:translateY(100%);transition:transform .3s cubic-bezier(.4,0,.2,1);
+  scrollbar-width:thin;scrollbar-color:var(--b) transparent
+}
+.cfg-panel::-webkit-scrollbar{width:4px}
+.cfg-panel::-webkit-scrollbar-thumb{background:var(--b2);border-radius:99px}
+.cfg-panel.open{transform:translateY(0)}
+.cfg-drag{width:36px;height:4px;background:var(--b2);border-radius:99px;margin:12px auto 16px}
+.cfg-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.cfg-title{font-size:14px;font-weight:700;letter-spacing:-.3px;color:var(--t);display:flex;align-items:center;gap:8px}
+.cfg-close{width:32px;height:32px;border-radius:10px;border:1px solid var(--b);
+  background:var(--s);cursor:pointer;display:flex;align-items:center;justify-content:center;
+  color:var(--m2);transition:background .2s}
+.cfg-close:hover{background:var(--s2)}
+.cfg-section{margin-bottom:20px}
 </style>
 </head>
 <body>
@@ -335,7 +359,10 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
     </svg>
     <div class="logo-text">Telluris AI</div>
   </div>
-  <div style="width:40px"></div>
+  <button type="button" class="theme-btn" id="btnCfg" onclick="abrirConfig()" title="Configurações" style="position:relative">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    <span id="cfgDot" style="display:none;width:7px;height:7px;background:var(--g);border-radius:50%;position:absolute;top:7px;right:7px;box-shadow:0 0 0 2px var(--bg)"></span>
+  </button>
 </div>
 <div class="sub">Monitoramento Agrícola · ESP32</div>
 
@@ -393,10 +420,10 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
     </div>
     <div class="ce-info">
-      <div class="ce-label">Condutividade do Solo (CE) <span class="chip chip-wait" style="font-size:9px;padding:2px 7px">não calibrado</span></div>
+      <div class="ce-label">Condutividade Elétrica (CE) <span class="chip chip-ok" style="font-size:9px;padding:2px 7px">calibrado</span></div>
       <div class="ce-val gray" id="ceVal">—</div>
       <div class="ce-bar-w"><div class="ce-bar" id="ceBar" style="width:0%"></div></div>
-      <div class="ce-sub">Índice relativo (ADC 0–4095), NÃO calibrado em µS/cm · use só para comparar tendências</div>
+      <div class="ce-sub">Condutividade a 25°C · K=3,5607 · compensação térmica 2%/°C · método: curva linear como fallback</div>
     </div>
   </div>
   <!-- Chart -->
@@ -496,40 +523,12 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
   <div class="ia-box load" id="iaBox">Conecte à internet para ativar a análise.</div>
 </div>
 
-<!-- Card Chaves de API -->
-<div class="card">
-  <div class="card-title">
-    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-    Chaves de API
-  </div>
-  <div class="info-box" id="apiStatus" style="margin-bottom:10px">verificando...</div>
-  <div class="lbl">Chave NVIDIA (opcional)</div>
-  <input type="password" id="apiNvidia" placeholder="nvapi-...">
-  <div class="lbl">Chave Google Gemini (opcional)</div>
-  <input type="password" id="apiGemini" placeholder="AIza...">
-  <button class="btn-s" onclick="salvarChavesApi()">Salvar chaves</button>
-  <div class="ce-sub" style="margin-top:8px">As chaves ficam só no dispositivo (NVS) e nunca no código. Revogue chaves antigas que já estiveram expostas.</div>
-</div>
-
-<!-- Card Calibração de Solo -->
-<div class="card">
-  <div class="card-title">
-    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6m0 0l3-3m-3 3L9 5"/><rect x="3" y="14" width="18" height="7" rx="2"/></svg>
-    Calibração do Solo
-  </div>
-  <div class="ce-sub" style="margin-bottom:10px">Com o ADC em 12 bits, capture os dois pontos: sensor no ar/solo seco e em solo encharcado.</div>
-  <div class="config-row">
-    <button class="btn-sm btn-s" onclick="capturarCalib('seco')">Capturar SECO</button>
-    <button class="btn-sm btn-s" onclick="capturarCalib('umido')">Capturar ÚMIDO</button>
-  </div>
-  <div class="info-box" id="calibInfo" style="margin-top:10px">Use o botão "Ler Agora" e capture cada ponto.</div>
-</div>
-
 <!-- Histórico -->
 <div class="hist-box">
   <h2>
     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
     Histórico de Leituras
+    <button class="btn-sm btn-stop" onclick="limparHistoricoConfirmar()" style="margin-top:0;margin-left:auto;padding:4px 10px;font-size:10px;width:auto;border-radius:8px;line-height:1.4">Limpar tudo</button>
   </h2>
   <div id="histL"><div class="vazio">Nenhuma leitura registrada.</div></div>
 </div>
@@ -542,6 +541,34 @@ button:disabled{opacity:.35;cursor:not-allowed;transform:none}
 </div>
 
 <div class="footer">Telluris AI · <span>2026</span> · ESP32 v3</div>
+</div>
+
+<!-- Overlay de configurações -->
+<div class="cfg-backdrop" id="cfgBackdrop" onclick="fecharConfig()"></div>
+<div class="cfg-panel" id="cfgPanel">
+  <div class="cfg-drag"></div>
+  <div class="cfg-header">
+    <div class="cfg-title">
+      <svg style="width:15px;height:15px;opacity:.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      Configurações
+    </div>
+    <button class="cfg-close" onclick="fecharConfig()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+  <div class="cfg-section">
+    <div class="card-title" style="margin-bottom:12px">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+      Chaves de API
+    </div>
+    <div class="info-box" id="apiStatus" style="margin-bottom:10px">verificando...</div>
+    <div class="lbl">Chave NVIDIA (opcional)</div>
+    <input type="password" id="apiNvidia" placeholder="nvapi-...">
+    <div class="lbl">Chave Google Gemini (opcional)</div>
+    <input type="password" id="apiGemini" placeholder="AIza...">
+    <button class="btn-s" onclick="salvarChavesApi()">Salvar chaves</button>
+    <div class="ce-sub" style="margin-top:8px">As chaves ficam só no dispositivo (NVS) e nunca no código. Revogue chaves antigas que já estiveram expostas.</div>
+  </div>
 </div>
 
 <script>
@@ -621,13 +648,27 @@ function exibirSensores(d){
 function exibirCE(ce){
   const v=parseFloat(ce);
   const el=document.getElementById('ceVal'),bar=document.getElementById('ceBar');
-  if(!valido(ce)||v<0){el.textContent='—';el.className='ce-val gray';bar.style.width='0%';return}
-  const volt=(v/4095*3.3).toFixed(2);   // 12 bits: 0–4095 ↔ 0–3,3 V
-  el.textContent=v.toFixed(0)+' / 4095  ·  ~'+volt+' V';
-  // CE NÃO é calibrado — limiares apenas relativos, escalados p/ 12 bits
-  el.className='ce-val '+(v>2800?'red':v>1600?'yellow':'green');
-  bar.style.width=(v/4095*100).toFixed(0)+'%';
-  bar.style.background=v>2800?'#e05c5c':v>1600?'#f0b429':'#8b5cf6';
+  if(!valido(ce)||isNaN(v)||v<0){
+    el.textContent='—';el.className='ce-val gray';
+    bar.style.width='0%';bar.style.background='var(--b2)';
+    return;
+  }
+  // Faixas agronômicas para mS/cm a 25°C:
+  //   < 0,5 : solo pobre em sais (risco de deficiência mineral)
+  //  0,5–1,5: faixa ideal para a maioria das hortaliças
+  //  1,5–2,5: atenção — solo salino moderado
+  //   > 2,5 : crítico — risco de estresse osmótico nas raízes
+  let cor='green', desc='Ideal';
+  if(v<0.5){cor='yellow';desc='Baixo';}
+  else if(v<=1.5){cor='green';desc='Ideal';}
+  else if(v<=2.5){cor='yellow';desc='Atenção';}
+  else{cor='red';desc='Crítico';}
+  el.textContent=v.toFixed(2)+' mS/cm  ·  '+desc;
+  el.className='ce-val '+cor;
+  // Barra: escala 0–5 mS/cm (acima de 5 = 100 %)
+  const pct=Math.min(v/5.0*100,100).toFixed(0);
+  bar.style.width=pct+'%';
+  bar.style.background=cor==='red'?'#e05c5c':cor==='yellow'?'#f0b429':'#8b5cf6';
 }
 
 /* ── Gráfico ──────────────────────────────────────────── */
@@ -790,7 +831,7 @@ async function lerAgora(){
 // Ar (DHT11) sem casas decimais; solo (DS18B20) com 1 casa.
 function htmlLeitura(h,us,ts,ta,ua,ce){
   const cel=(v,casas,suf,lbl)=>`<span class="vt">${valido(v)?parseFloat(v).toFixed(casas)+suf:'—'} ${lbl}</span>`;
-  const celCE=`<span class="vt">CE(rel) ${valido(ce)?parseFloat(ce).toFixed(0):'—'}</span>`;
+  const celCE=`<span class="vt">CE ${valido(ce)?parseFloat(ce).toFixed(2)+' mS/cm':'—'}</span>`;
   return `<b>${escHtml(h)}</b><div class="vals">`+
     cel(us,1,'%','solo')+cel(ts,1,'°C','solo')+
     cel(ta,0,'°C','ar')+cel(ua,0,'%','ar')+celCE+`</div>`;
@@ -925,7 +966,8 @@ async function atualizarStatus(){
     const r=await fetch('/status-monitoramento');const d=await r.json();
     document.getElementById('stLeituras').textContent=d.leiturasFeit+'/'+d.leiturasTotal;
     const ceEl=document.getElementById('ceVal');
-    document.getElementById('stCE').textContent=ceEl?ceEl.textContent.split(' ')[0]:'—';
+    // ceVal exibe "X.XX mS/cm  ·  Desc" — pega só a parte numérica com unidade
+    document.getElementById('stCE').textContent=ceEl?ceEl.textContent.split('·')[0].trim():'—';
     const m=Math.floor(d.faltamSegundos/60),s=d.faltamSegundos%60;
     document.getElementById('proxInfo').textContent=d.monitorando?
       (d.faltamSegundos<=0?'Lendo...':`Próxima em ${m}min ${s}s`):'Concluído';
@@ -991,6 +1033,37 @@ window.addEventListener('load',async()=>{
   window.addEventListener('resize',desenharGraficoSolo);
 });
 
+/* ── Limpar histórico ───────────────────────────────────── */
+async function limparHistoricoConfirmar(){
+  if(!confirm('Apagar todo o histórico de leituras e análises?')) return;
+  try{
+    await fetch('/limpar-historico',{method:'POST',headers:authHeaders()});
+    document.getElementById('histL').innerHTML='<div class="vazio">Nenhuma leitura registrada.</div>';
+    document.getElementById('histIA').innerHTML='<div class="vazio">Nenhuma análise salva.</div>';
+    leiturasChart=[];desenharGraficoSolo();
+    ['us','ts','ta','ua'].forEach(id=>{
+      const el=document.getElementById('val-'+id);
+      const ring=document.getElementById('ring-'+id);
+      el.textContent='—';el.className='gauge-val gray';
+      ring.style.strokeDashoffset=CIRC;ring.style.stroke='var(--b2)';
+    });
+    const ceEl=document.getElementById('ceVal'),ceBar=document.getElementById('ceBar');
+    ceEl.textContent='—';ceEl.className='ce-val gray';ceBar.style.width='0%';
+    document.getElementById('iaBox').textContent='Pronto para analisar.';
+  }catch(e){alert('Erro ao limpar histórico.');}
+}
+
+/* ── Painel de configurações ────────────────────────────── */
+function abrirConfig(){
+  document.getElementById('cfgBackdrop').classList.add('open');
+  document.getElementById('cfgPanel').classList.add('open');
+  carregarStatusApi();
+}
+function fecharConfig(){
+  document.getElementById('cfgBackdrop').classList.remove('open');
+  document.getElementById('cfgPanel').classList.remove('open');
+}
+
 /* ── Chaves de API (configuração em runtime) ────────────── */
 async function carregarStatusApi(){
   try{
@@ -1000,7 +1073,8 @@ async function carregarStatusApi(){
     const gm=d.gemini?'✓ Gemini':'— Gemini';
     el.textContent=nv+'   '+gm;
     el.className='info-box';
-    // habilita botão de IA se houver ao menos uma chave e WiFi conectado
+    const dot=document.getElementById('cfgDot');
+    if(dot) dot.style.display=(d.nvidia||d.gemini)?'block':'none';
     const w=document.getElementById('wifiChip');
     if((d.nvidia||d.gemini)&&w&&w.classList.contains('chip-ok'))
       document.getElementById('btnIA').disabled=false;
@@ -1021,17 +1095,6 @@ async function salvarChavesApi(){
   }catch(e){alert('Erro ao salvar as chaves.');}
 }
 
-/* ── Calibração de solo ─────────────────────────────────── */
-async function capturarCalib(ponto){
-  try{
-    const r=await fetch('/calibrar-solo',{method:'POST',headers:authHeaders({'Content-Type':'application/json'}),
-      body:JSON.stringify({capturar:ponto})});
-    const d=await r.json();
-    if(d.ok)document.getElementById('calibInfo').textContent=
-      'Calibrado — seco: '+d.seco+'  ·  úmido: '+d.umido+'  (0–4095)';
-    else alert('Falha na calibração.');
-  }catch(e){alert('Erro na calibração.');}
-}
 </script>
 </body>
 </html>

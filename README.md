@@ -34,14 +34,12 @@ O Telluris AI transforma um ESP32 num hub de monitoramento de campo autônomo. E
 | DS18B20 — temperatura do solo | **5** | OneWire data | Resistor 4,7 kΩ entre data e 3,3 V |
 | Gate MOSFET — energia DS18B20 | **4** | Saída digital | LOW = sensor desligado |
 | DHT11 — temperatura e umidade do ar | **17** | Digital (UART2 TX) | |
-| Sensor CE / condutividade elétrica | **35** | ADC entrada (input-only) | ADC1_CH7 |
+| Sensor CE / condutividade elétrica | **33** | ADC entrada | ADC1_CH5 |
 | Gate MOSFET — energia sensor CE | **18** | Saída digital | Sensor energizado só durante amostragem |
 | OLED SSD1306 128×64 — SDA | **21** | I2C SDA | Endereço 0x3C |
 | OLED SSD1306 128×64 — SCL | **22** | I2C SCL | |
-| Botão — liga/desliga OLED + wake | **25** | Entrada pull-up | Acorda o ESP32 do deep sleep (EXT0) |
-| Botão — leitura manual | **19** | Entrada pull-up | |
-| Botão — alternar página OLED | **23** | Entrada pull-up | |
-| Botão — iniciar/parar monitoramento | **26** | Entrada pull-up | Toque = iniciar; 3 s pressionado = parar |
+| Botão — mudar página OLED + wake | **15** | Entrada pull-up | Acorda o ESP32 do deep sleep (EXT0) |
+| Botão — parar monitoramento | **23** | Entrada pull-up | |
 
 > Todos os botões são **ativos em LOW** (pull-up interno habilitado).
 
@@ -49,20 +47,25 @@ O Telluris AI transforma um ESP32 num hub de monitoramento de campo autônomo. E
 
 ```
 ESP32 DevKit v1
-                      ┌─────────────────────┐
-             3V3 ─────┤ 3V3           GND   ├───── GND
-              EN ─────┤ EN            GPIO23 ├───── BTN_PAGINA
-           GPIO36 ────┤ VP            GPIO22 ├───── OLED SCL
-           GPIO39 ────┤ VN            GPIO21 ├───── OLED SDA
-           GPIO34 ────┤ GPIO34        GPIO19 ├───── BTN_LER
-           GPIO35 ────┤ GPIO35        GPIO18 ├───── MOSFET CE
-           GPIO32 ────┤ GPIO32         GPIO5 ├───── DS18B20 DATA
-           GPIO33 ────┤ GPIO33         GPIO4 ├───── MOSFET DS18B20
-           GPIO25 ────┤ GPIO25        GPIO17 ├───── DHT11
-           GPIO26 ────┤ GPIO26        GPIO16 ├──
-                      └─────────────────────┘
-GPIO25 = BTN_DISPLAY (wake EXT0)
-GPIO26 = BTN_MONITOR
+                        ┌─────────────────────┐
+                 EN ────┤ EN             D23   ├──── BTN_MONITOR (parar)
+   SOLO (ADC) ── D34 ───┤ VP/D36         D22   ├──── OLED SCL
+                D39 ────┤ VN/D39         TX0   ├──
+   (livre) ──── D35 ────┤ D34            RX0   ├──
+   (livre) ──── D32 ────┤ D35            D21   ├──── OLED SDA
+   CE (ADC) ─── D33 ────┤ D32            D19   ├──
+                D25 ────┤ D33            D18   ├──── MOSFET CE
+                D26 ────┤ D25            D5    ├──── DS18B20 DATA
+                D27 ────┤ D26        TX2/D17   ├──── DHT11
+                D14 ────┤ D27        RX2/D16   ├──
+                D12 ────┤ D14            D4    ├──── MOSFET DS18B20
+                D13 ────┤ D12            D2    ├──
+                GND ────┤ D13            D15   ├──── BTN_PAGINA (wake EXT0)
+                VIN ────┤ GND            3V3   ├──── 3V3 (sensores + OLED)
+                        └─────────────────────┘
+Lado direito (tudo o que é digital) → botões, OLED e MOSFETs.
+Lado esquerdo → só os 2 sensores analógicos (SOLO/D34 e CE/D33),
+que exigem ADC1 e por isso não podem ir para o outro lado.
 ```
 
 ---
@@ -169,15 +172,15 @@ O firmware serve um painel web completo diretamente do ESP32 (sem servidor exter
 
 ## Display OLED
 
-O display SSD1306 128×64 exibe três páginas, alternadas pelo botão **GPIO 23**.
+O display SSD1306 128×64 exibe três páginas, alternadas pelo botão **GPIO 15**.
 
 | Página | Conteúdo |
 |---|---|
-| 1 — Leituras | Últimos valores dos sensores, ícone de tendência, próxima leitura |
-| 2 — Rede | SSID, IP do AP, senha Wi-Fi, clientes conectados |
+| 1 — Leituras | Umidade e temp. do solo, umidade e temp. do ar, CE e horário da última leitura |
+| 2 — Rede | SSID, senha, IP do AP e status do Wi-Fi |
 | 3 — Monitoramento | Status da campanha, leituras (X/Y), intervalo, contagem regressiva |
 
-O display apaga automaticamente após 60 segundos de inatividade. O botão **GPIO 25** religa e também acorda o ESP32 do deep sleep.
+O display apaga automaticamente após 60 segundos de inatividade. O botão **GPIO 15** religa e também acorda o ESP32 do deep sleep.
 
 ---
 
@@ -191,7 +194,7 @@ Durante o deep sleep:
 - Sensores são desligados via gates MOSFET
 - Wi-Fi é desabilitado
 - O histórico e a agenda são preservados na **RAM RTC**
-- O dispositivo acorda pelo timer ou pelo botão GPIO 25
+- O dispositivo acorda pelo timer ou pelo botão GPIO 15
 
 ---
 
@@ -200,9 +203,12 @@ Durante o deep sleep:
 ```
 Telluris_AI/
 ├── src/
-│   └── main.cpp          # Firmware principal (~1490 linhas)
+│   └── main.cpp          # Firmware principal
 ├── include/
-│   └── telluris_panel.h  # Painel web embutido (HTML/CSS/JS, ~1040 linhas)
+│   └── telluris_panel.h  # Painel web embutido (HTML/CSS/JS)
+├── arduino ide/          # Versão para Arduino IDE
+│   ├── Telluris_AI.ino   #   sketch (mesmo código do main.cpp)
+│   └── telluris_panel.h  #   cópia do painel web
 └── platformio.ini        # Configuração de build e dependências
 ```
 
@@ -211,7 +217,7 @@ Telluris_AI/
 2. `loop()` — gerencia botões, agenda de leituras, timeout do display, deep sleep
 3. Leituras — 5 amostras com mediana, 12 s por ciclo completo
 4. Campanhas — armazenadas em buffer circular na RAM RTC (máx. 48 leituras)
-5. Análises IA — até 5 armazenadas na RAM RTC (512 chars cada)
+5. Análises IA — até 5 armazenadas na RAM RTC (800 chars cada)
 
 ---
 
